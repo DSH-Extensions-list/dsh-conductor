@@ -43,7 +43,7 @@ Context capacity includes input, output and overhead; a million-token window doe
 
 ## Install when existing work is idle
 
-Conductor 0.5.1 targets **DSH 0.2.2-alpha.3**, Node.js >=22.19. Build a tarball or use a release asset. In a CLI-managed profile:
+Conductor 0.5.2 targets **DSH 0.2.2-rc.3**, Node.js >=22.19. Build a tarball or use a release asset. In a CLI-managed profile:
 
 ```sh
 dsh plugin --profile web add ./dsh-conductor-0.3.0.tgz
