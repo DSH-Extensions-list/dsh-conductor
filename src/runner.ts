@@ -1,4 +1,5 @@
 /** Execute the parent's saved graph through isolated, disposable children. @module */
+import { assertModelAllowed } from './model-exclusions.js'
 import { randomUUID } from 'node:crypto'
 import type { Agent, ModelSelection } from '@deepseek-ai/dsh-agent'
 import type { Branded } from '@deepseek-ai/dsh-brand'
@@ -51,7 +52,9 @@ export interface RunnerPolicy {
 
 /** Resolve an explicit task route before reviewer and worker deployment defaults. */
 export function taskModelFor(task: PlannedTask, policy: Pick<RunnerPolicy, 'workerModel' | 'reviewerModel'>): TaskModel | undefined {
-  return task.model ?? (task.role === 'reviewer' ? policy.reviewerModel ?? policy.workerModel : policy.workerModel)
+  const selection = task.model ?? (task.role === 'reviewer' ? policy.reviewerModel ?? policy.workerModel : policy.workerModel)
+  if (selection) assertModelAllowed(selection.model)
+  return selection
 }
 
 /** One explicit invocation, with optional missing data for a saved run. */

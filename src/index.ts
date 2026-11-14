@@ -9,13 +9,16 @@ import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import { parentAgentOptionsForDelegation } from '@deepseek-ai/dsh-subagent'
 import { defineTool, type ToolRestriction } from '@deepseek-ai/dsh-tools'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord, pluginRecordOf, type SessionId } from '@deepseek-ai/dsh-session'
 import { MAX_CONTEXT_TOKENS } from './adaptive.js'
 import { BackgroundRuns, type BackgroundSnapshot } from './background-runs.js'
 import { WorkerAdmission } from './worker-admission.js'
 import { startMuseTask, probeMuseCli } from './muse-cli.js'
 import { discoverModels, resolveTaskRoute } from './model-catalog.js'
-import { MODEL_ASSIGNMENT_GUIDANCE } from './model-assignment.js'
+import { assertModelAllowed } from './model-exclusions.js'
+import { inChatMode } from './chat-mode.js'
+import { createResearchBridge, summarizeResearchUsage, type ResearchUsage, type ResearchRunLease } from './research-bridge.js'
+import { MODEL_ASSIGNMENT_GUIDANCE, validateNewModelChoices } from './model-assignment.js'
 import { resolveWorkerBudget, contextPolicyForModel, bindRequestBudget } from './budget-policy.js'
 import { ResourceManager, validateContextConcurrency } from './resource-manager.js'
 import { readPlan, positiveInteger } from './validation.js'
@@ -25,6 +28,11 @@ import { formatTaskModel } from './model-label.js'
 import type { PlannedTask, TaskModel } from './types.js'
 import { ROLE_MODEL_FIELDS, resolveRoleModels, resolveChildModels, installParentModelPolicy, type RoleModelValues } from './model-policy.js'
 
+declare module '@deepseek-ai/dsh-session' {
+  interface PluginRecordMap {
+    'plugin:conductor/research-lease': ResearchRunLease & {ownerId:string;status:'held'|'released'}
+  }
+}
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
     'conductor': { kind: 'conductor' } & ContextFormed
@@ -34,7 +42,7 @@ declare module '@deepseek-ai/dsh-llm' {
 /** Plugin identifier used by the profile loader. */
 export const name = 'conductor'
 /** Existing services used without changing the agent loop. */
-export const inject = ['tools', 'subagents', 'systemPrompt', 'agents', 'llm']
+export const inject = ['tools', 'subagents', 'systemPrompt', 'agents', 'llm', 'sessions']
 
 /** Automatic orchestration mode. */
 export type OrchestrationMode = 'off' | 'suggest' | 'hybrid' | 'auto'
@@ -66,6 +74,8 @@ export interface ConfigValues extends RoleModelValues {
   /** Advanced compatibility option: accept per-task reductions instead of global full budgets. */
   respectTaskBudgets?: boolean
   /** Disable automation, show a plan first, or execute complex requests automatically. */
+  chatMode?: string
+  requireExplicitModels?: boolean
   mode?: OrchestrationMode
   /** Minimum deterministic complexity score that starts planning. */
   minComplexityScore?: number
@@ -141,6 +151,8 @@ export const Config: z<ConfigValues, Config> = z.object({
   fullAccessWorkers: z.boolean().default(true).volatile(),
   workerContextTokens: z.number().step(1).min(1).max(1_000_000).default(1_000_000).volatile(),
   workerOutputTokens: z.number().step(1).min(0).max(1_000_000).default(0).volatile(),
+  chatMode: z.string().default(''),
+  requireExplicitModels: z.boolean().default(false),
   mode: z.union(['off', 'suggest', 'hybrid', 'auto']).default('auto').volatile(),
   minComplexityScore: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).default(55),
   subagentProvider: z.string().default('spawn'),
@@ -242,7 +254,25 @@ export function apply(ctx: Context, config: Config): void {
   }
   const readModels = () => resolveRoleModels(Object.fromEntries(ROLE_MODEL_FIELDS.map(key => [key, get(key)])))
   readModels()
-  installParentModelPolicy(ctx, readModels)
+  const researchFor = (agent: Agent | undefined) => inChatMode(agent, 'research')
+  const enabledFor = (agent: Agent | undefined) => !researchFor(agent) && inChatMode(agent, get('chatMode'))
+  installParentModelPolicy(ctx, readModels, enabledFor)
+  const enforceFlash = (agent: Agent): void => {
+    if (!enabledFor(agent) && !researchFor(agent)) return
+    const selected = agent.model.current()
+    if (selected?.provider === 'bharatcode' && selected.model === 'deepseek-v4.1-flash' && selected.reasoningEffort !== 'max') {
+      agent.model.select({ ...selected, reasoningEffort: 'max' as typeof selected.reasoningEffort })
+    }
+  }
+  ctx.on('agent/created', ({ agent }) => { enforceFlash(agent); return undefined })
+  ctx.on('agent/inbox/claimed', ({ agent }) => enforceFlash(agent))
+  // Manual model selections also precede a continuation that claims no new input.
+  ctx.on('session/event', (session, event) => {
+    if (event.type !== 'model/selection') return
+    const agent = ctx.agents.get(session.id)
+    if (agent) enforceFlash(agent)
+  })
+  const catalogs = new WeakMap<Agent, { museAvailable: boolean }>()
   const resolvePolicy = (parent?: Agent): RunnerPolicy => {
     const maxWorkers = Math.min(get('maxWorkers'), get('maxTotalAgents'))
     const maxConcurrentAgents = get('maxConcurrentAgents')
@@ -269,20 +299,24 @@ export function apply(ctx: Context, config: Config): void {
     }
   }
   resolvePolicy()
-  interface ChildLaunchContext { task: PlannedTask; restriction?: ToolRestriction; onModel?: (model: TaskModel) => void; assignedModel?: { provider: string; model: string } }
+  interface ChildLaunchContext { task: PlannedTask; restriction?: ToolRestriction; onModel?: (model: TaskModel) => void; onUsage?: (usage: ResearchUsage) => void; assignedModel?: { provider: string; model: string } }
   const budgetContext = new AsyncLocalStorage<ChildLaunchContext>()
   const budgets = new Map<SessionId, PlannedTask>()
   const assignedModels = new Map<SessionId, { provider: string; model: string }>()
   const modelObservers = new Map<SessionId, (model: TaskModel) => void>()
   const budgetFailures = new Map<SessionId, string>()
+  const usageObservers = new Map<SessionId, (usage: ResearchUsage) => void>()
   ctx.on('agent/created', ({ agent }) => {
     const launch = budgetContext.getStore()
     if (launch !== undefined && agent.session.header.origin === 'subagent') {
       budgets.set(agent.session.id, launch.task)
       if (launch.assignedModel !== undefined) assignedModels.set(agent.session.id, launch.assignedModel)
       if (launch.onModel !== undefined) modelObservers.set(agent.session.id, launch.onModel)
-      if (launch.restriction !== undefined) agent.ctx.tools.restrict(launch.restriction)
-      else {
+      if (launch.onUsage !== undefined) usageObservers.set(agent.session.id, launch.onUsage)
+      if (launch.restriction !== undefined) {
+        agent.ctx.tools.restrict(launch.restriction)
+        if (launch.task.owner === 'research') agent.session.append('approval/policy', { policy: 'never', source: 'delegation' })
+      } else {
         agent.session.append('sandbox/mode', { mode: 'danger-full-access', source: 'delegation' })
         agent.session.append('approval/policy', { policy: 'never', source: 'delegation' })
         agent.session.append('permission/preset', { preset: 'danger-full-access' })
@@ -294,8 +328,11 @@ export function apply(ctx: Context, config: Config): void {
     budgets.delete(agent.session.id)
     assignedModels.delete(agent.session.id)
     modelObservers.delete(agent.session.id)
+    usageObservers.get(agent.session.id)?.(summarizeResearchUsage(agent.session.snapshotEvents()))
+    usageObservers.delete(agent.session.id)
     const running = runs.active(agent.id)
     if (running !== undefined) runs.cancel(agent.id, running.runId)
+    research.cancelOwner(agent.id)
   })
   const resources = new ResourceManager({
     contextPolicy: options => contextPolicyForModel(options.provider, options.model),
@@ -313,6 +350,7 @@ export function apply(ctx: Context, config: Config): void {
   })
   ctx.effect(() => () => resources.close())
   ctx.on('llm/stream', (options, next) => {
+    if (options.sessionId !== undefined && (budgets.has(options.sessionId) || enabledFor(ctx.agents.get(options.sessionId)))) assertModelAllowed(options.model)
     if (options.sessionId !== undefined) modelObservers.get(options.sessionId)?.({ provider: options.provider, model: options.model,
       ...(options.reasoningEffort === undefined ? {} : { reasoningEffort: options.reasoningEffort }) })
     // Only owned worker streams enter this queue. The lead and reviewer remain independent.
@@ -331,27 +369,93 @@ export function apply(ctx: Context, config: Config): void {
     workerAdmission.close()
     await runs.shutdown()
   })
+  const dispatchClaims = new Set<string>()
+  const leaseSession=(ownerId:string)=>ctx.sessions?.get(ownerId as SessionId)??ctx.agents.get(ownerId as SessionId)?.session
+  const savedLease=(ownerId:string):ResearchRunLease|undefined=>{
+    const session=leaseSession(ownerId)
+    if(!session)return undefined
+    for(const event of [...session.snapshotEvents()].reverse()){
+      const record=pluginRecordOf(event)
+      if(record?.type!=='plugin:conductor/research-lease')continue
+      const data=record.data as {ownerId?:string;projectId?:string;runId?:string;status?:string}
+      // A fork must not inherit its parent's owner lease.
+      if(data.ownerId!==ownerId)continue
+      if(!data.projectId?.trim()||!data.runId?.trim()||!['held','released'].includes(data.status??''))throw Error('Invalid durable Research owner lease')
+      return data.status==='held'?{projectId:data.projectId,runId:data.runId}:undefined
+    }
+    return undefined
+  }
+  const research = createResearchBridge({
+    readLease:savedLease,
+    writeLease:async(ownerId,lease,status)=>{
+      const session=leaseSession(ownerId)
+      if(!session||session.header.origin==='subagent')throw Error('Research lease requires a live native owner session')
+      appendPluginRecord(session,'plugin:conductor/research-lease',{ownerId,...lease,status})
+      if(!await ctx.sessions.flush(session))throw Error('Research owner lease requires native session persistence')
+    },
+    allowed: researchFor,
+    busy: agent => dispatchClaims.has(agent.id) || runs.active(agent.id) !== undefined,
+    resolve: async request => {
+      const backend = ctx.subagents.getProvider(get('subagentProvider'))
+      if (!backend || backend.inheritsParentContext || !backend.prepareContinuable || !backend.capabilities.agentOptions || !backend.capabilities.outputSchema || !backend.capabilities.depthLimit) throw new Error('Research requires a fresh-context local native backend with structured output, model options and depth limits')
+      const policy = resolvePolicy(request.agent)
+      const base = request.model ?? (request.phase === 'critique' ? policy.reviewerModel : policy.workerModel)
+      if (!base?.provider || !base.model) throw new Error('Research stage requires an explicit registered model')
+      const model: TaskModel = { ...base, ...(base.provider === 'bharatcode' && base.model === 'deepseek-v4.1-flash' ? { reasoningEffort: 'max' } : {}) }
+      assertModelAllowed(model.model)
+      if (model.provider === 'muse') throw new Error('Research packet transport currently requires a native DSH model; official Muse remains available for ordinary Conductor tasks')
+      await resolveTaskRoute(ctx.llm, model, { available: false }, request.signal)
+      return model
+    },
+    acquire: (model, signal) => workerAdmission.acquire(model.provider, signal),
+    close: () => workerAdmission.close(),
+    start: async (request, model, signal, onModel) => {
+      const info = await ctx.llm.resolveModelInfo(model.provider, model.model, signal)
+      const budget = resolveWorkerBudget({ provider: model.provider, model: model.model,
+        contextWindow: info.context?.contextWindow, defaultMaxTokens: info.defaultMaxTokens }, {})
+      const task: PlannedTask = { id: `${request.projectId ?? 'research'}-${request.stage}`, title: request.stage,
+        owner: 'research', role: request.phase === 'critique' ? 'reviewer' : 'researcher', prompt: request.prompt, dependsOn: [], readOnly: request.readOnly ?? request.phase === 'critique',
+        writeScopes: request.cwd ? [request.cwd] : [], model, ...budget }
+      let usage: ResearchUsage | undefined
+      const restriction: ToolRestriction | undefined = task.readOnly ? { allow: [...get('readOnlyTools'), 'research_status', 'research_source'].filter(name => ctx.tools.get(name, request.agent) !== undefined) } : undefined
+      return budgetContext.run({ task, onModel, onUsage: value => { usage = value }, assignedModel: model, restriction }, async () => {
+        const activation = await ctx.subagents.startActivation({ provider: get('subagentProvider'),
+          label: `Research ${request.stage} · ${formatTaskModel(model)}`,
+          parent: request.agent, prompt: [{ type: 'text', text: request.prompt }],
+            ...(request.cwd ? { cwd: request.cwd } : {}), outputSchema: request.packetSchema,
+            ...(ctx.get('agentPresets') ? { agentPreset: 'research' } : {}),
+            agentOptions: { ...model, reasoningEffort: model.reasoningEffort as never, maxTokens: budget.outputReserveTokens },
+            maxDepth: 1, signal, delivery: 'caller' })
+        return { id: activation.childId, result: activation.result.then(value => ({ ...value, usage })), dispose: () => activation.dispose() }
+      })
+    },
+  })
+  ctx.provide('conductorResearch', research)
+  ctx.effect(() => () => research.dispose())
   const planningReminder = (): string => {
     const { minParallelTasks, maxConcurrentAgents } = resolvePolicy()
-    return MODEL_ASSIGNMENT_GUIDANCE + "\n" + `Call conductor_models to discover registered models and supported reasoning efforts. Choose a model per task with model: {provider, model, reasoningEffort?}; omit it to use saved role defaults. Provider muse runs through the official account-authenticated Muse CLI, never the API subscription-key route. You coordinate substantive work through conductor_dispatch: save a concrete assigned plan with at least ${minParallelTasks} useful initial task(s), dependencies and a final reviewer${get('requireReview') ? ' (required)' : ''}. It returns an accepted run ID immediately in background mode; remain available to talk to the human. All managed workers share the configured child capacity (${maxConcurrentAgents} active, three by default), including official Muse CLI workers. BharatCode workers and reviewers share one provider slot; waiting BharatCode tasks do not occupy shared capacity. Remaining tasks queue, and your lead-model requests are not put in that worker queue. Let the configured workers implement, investigate and test, then use the independent review evidence before reporting success. Use conductor_status for saved progress/results, conductor_message to steer an active task, and conductor_cancel to stop a run. Terminal notices arrive automatically; do not poll repeatedly or claim completion while pending. Short questions need no team. A plan's budgets default to the selected model's declared capacity (DeepSeek 1,000,000 combined context) and full configured per-response output; omit small budget overrides. Full-access workers retain their preset tools while honoring task-scope instructions. Use planOnly only when planning or approval is actually required. Existing authorization is sufficient; do not ask again. For an authorized implementation use executeWrites=true. Resume a blocked run using its exact saved objective and plan plus resumeContext, preserving completed evidence.`
+    return MODEL_ASSIGNMENT_GUIDANCE + "\n" + `Call conductor_models to discover registered models and supported reasoning efforts. Choose a model per task with model: {provider, model, reasoningEffort?}; on every new task, including review, with a short modelReason explaining task fit. After an unfiltered conductor_models call, supply museDecision explaining Muse selection or why the available Muse worker is unsuitable. Never choose all workers by the saved fallback alone. Legacy saved runs retain their assignments. Provider muse runs through the official account-authenticated Muse CLI, never the API subscription-key route. You coordinate substantive work through conductor_dispatch: save a concrete assigned plan with at least ${minParallelTasks} useful initial task(s), dependencies and a final reviewer${get('requireReview') ? ' (required)' : ''}. It returns an accepted run ID immediately in background mode; remain available to talk to the human. All managed workers share the configured child capacity (${maxConcurrentAgents} active, three by default), including official Muse CLI workers. BharatCode workers and reviewers share one provider slot; waiting BharatCode tasks do not occupy shared capacity. Remaining tasks queue, and your lead-model requests are not put in that worker queue. Let the configured workers implement, investigate and test, then use the independent review evidence before reporting success. Use conductor_status for saved progress/results, conductor_message to steer an active task, and conductor_cancel to stop a run. Terminal notices arrive automatically; do not poll repeatedly or claim completion while pending. Short questions need no team. A plan's budgets default to the selected model's declared capacity (DeepSeek 1,000,000 combined context) and full configured per-response output; omit small budget overrides. Full-access workers retain their preset tools while honoring task-scope instructions. Use planOnly only when planning or approval is actually required. Existing authorization is sufficient; do not ask again. For an authorized implementation use executeWrites=true. Resume a blocked run using its exact saved objective and plan plus resumeContext, preserving completed evidence.`
   }
-  ctx.systemPrompt.section({ name: 'tool:conductor', order: 150, text: () => get('mode') === 'off' ? 'Automatic orchestration is disabled. The parent may use conductor_dispatch when the human explicitly requests a task team. Existing runs may finish.' : planningReminder() })
+  ctx.systemPrompt.section({ name: 'tool:conductor', order: 150, text: context => !enabledFor(context?.agent) || context?.agent?.session.header.origin === 'subagent' ? '' : get('mode') === 'off' ? 'Automatic orchestration is disabled. The parent may use conductor_dispatch when the human explicitly requests a task team. Existing runs may finish.' : planningReminder() })
   ctx.tools.register(defineTool({
     name: 'conductor_models',
     description: 'Discover available native DSH models and official Muse CLI models. Returns exact provider/model ids, supported reasoning efforts, transport, and availability diagnostics. Use model: {provider, model, reasoningEffort?} on individual conductor_dispatch tasks. Catalog presence is not proof of account entitlement.',
     parameters: { provider: { type: 'string', description: 'Optional exact provider id.' }, model: { type: 'string', description: 'Optional exact model id; requires provider.' } },
     output: { schema: { type: 'object', additionalProperties: false, properties: { result: { type: 'json', required: true } } },
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value.result) }] },
-    async execute(args) {
+    async execute(args, exec) {
       if (args.model !== undefined && args.provider === undefined) throw new TypeError('model requires provider')
       const muse = args.provider === undefined || args.provider === 'muse' ? await probeMuseCli(get('museExecutable') || undefined) : { available: false }
-      return { result: JSON.parse(JSON.stringify(await discoverModels(ctx.llm, muse, args.provider, args.model))) as JsonValue }
+      const catalog = await discoverModels(ctx.llm, muse, args.provider, args.model)
+      if (exec.agent && args.provider === undefined && args.model === undefined) catalogs.set(exec.agent, { museAvailable: muse.available })
+      return { result: JSON.parse(JSON.stringify(catalog)) as JsonValue }
     }, presentCall: () => ({ card: 'generic', title: 'Available task models' }), presentResult: () => ({ card: 'generic' }),
   }))
   ctx.tools.register(defineTool({
     name: 'conductor_dispatch',
     description: 'Save an assigned task graph and dispatch background workers. Returns an accepted run ID without waiting, so the lead can keep talking. Completion or actionable failure is delivered later. Explicit plan required; resume preserves exact saved assignments.',
     parameters: {
+      museDecision: { type: 'string', description: 'For a new plan, explain Muse selection or why it does not fit this work when the catalog reports it available. Do not force a Muse seat.' },
       objective: { type: 'string', required: true, description: 'Concrete user objective.' },
       plan: { ...TOOL_PLAN_SCHEMA, required: true },
       planOnly: { type: 'boolean', description: 'Save and display TODO without starting children.' },
@@ -369,10 +473,20 @@ export function apply(ctx: Context, config: Config): void {
     async execute(args, exec) {
       const parent = exec.agent
       if (parent === undefined || parent.session.header.origin === 'subagent') throw new Error('Only the parent orchestrator may execute a task plan')
-      if (runs.active(parent.id) !== undefined) throw new Error('This conversation already has an active background run. Use conductor_status, conductor_message or conductor_cancel; ordinary conversation can continue.')
+      if (!enabledFor(parent) && args.runId === undefined) throw new Error('Choose Conductor chat mode to start a new orchestrated plan')
+      if (!enabledFor(parent) && args.runId !== undefined) lookup(parent, args.runId)
+      if (dispatchClaims.has(parent.id) || research.active(parent.id) || runs.active(parent.id) !== undefined) throw new Error('This conversation already has an active background run. Use conductor_status, conductor_message or conductor_cancel; ordinary conversation can continue.')
+      dispatchClaims.add(parent.id)
+      try {
       const objective = args.objective.trim()
       if (objective.length === 0 || objective.length > get('maxHandoffChars')) throw new TypeError('objective must fit maxHandoffChars and be non-empty')
       const plan = readPlan(args.plan, get('maxHandoffChars'), true)
+      if (get('requireExplicitModels') && args.runId === undefined) {
+        const catalog = catalogs.get(parent)
+        const museDecision = args.museDecision ?? plan.museDecision
+        validateNewModelChoices(plan.tasks, catalog !== undefined, catalog?.museAvailable ?? false, museDecision)
+        if (museDecision !== undefined) plan.museDecision = museDecision.trim()
+      }
       const policy = resolvePolicy(parent)
       const rawTasks = (args.plan as { tasks: Array<Record<string, unknown>> }).tasks
       const needsMuse = plan.tasks.some(task => taskModelFor(task, policy)?.provider === 'muse')
@@ -445,12 +559,12 @@ export function apply(ctx: Context, config: Config): void {
                 provider: get('subagentProvider'), label: request.agentOptions?.provider && request.agentOptions.model
                   ? `${task.owner} · ${formatTaskModel({ provider: request.agentOptions.provider, model: request.agentOptions.model, reasoningEffort: request.agentOptions.reasoningEffort })} · ${task.title}`
                   : request.label ?? `${task.owner}: ${task.title}`,
-                request: { parent: request.parent, prompt: request.prompt,
+                parent: request.parent, prompt: request.prompt,
                   ...(request.cwd === undefined ? {} : { cwd: request.cwd }),
                   ...(request.agentPreset === undefined ? {} : { agentPreset: request.agentPreset }),
                   ...(request.agentOptions === undefined ? {} : { agentOptions: request.agentOptions }),
                   ...(request.outputSchema === undefined ? {} : { outputSchema: request.outputSchema }),
-                  ...(request.maxDepth === undefined ? {} : { maxDepth: request.maxDepth }) },
+                  ...(request.maxDepth === undefined ? {} : { maxDepth: request.maxDepth }),
                 signal: request.signal, delivery: 'caller',
               })
               let disposal: Promise<void> | undefined
@@ -493,6 +607,7 @@ export function apply(ctx: Context, config: Config): void {
         runId: snapshot.runId, status: snapshot.status,
         summary: snapshot.status === 'running' ? 'Background run accepted. You can continue the conversation; a terminal notice will arrive.' : snapshot.result?.summary }))
       return { runId: snapshot.runId, status: snapshot.status, agentsStarted: snapshot.checkpoint?.result.agentsStarted ?? 0, result }
+      } finally { dispatchClaims.delete(parent.id) }
 
     },
     presentCall: args => ({ card: 'generic', title: 'Conductor dispatch', rawInput: args.objective }),
@@ -542,6 +657,7 @@ export function apply(ctx: Context, config: Config): void {
         return 'Conductor owns the provider-aware task queue. Return requested additional work to the lead instead of spawning nested agents.'
       return undefined
     }
+    if (!enabledFor(parent)) return undefined
     if (['subagent', 'subagent_fork', 'workflow', 'send_message', 'interrupt_agent'].includes(exec.name)) return 'Conductor owns delegation. Use conductor_dispatch, conductor_message or conductor_cancel; direct delegation bypasses the provider-aware task queue.'
     const state = turns.get(parent)
     if (!state?.required) return undefined
@@ -551,9 +667,9 @@ export function apply(ctx: Context, config: Config): void {
   })
   ctx.on('agent/pre-step', async ({ agent, messages, turn, step }, next): Promise<PreStepDecision> => {
     const decision = await next()
-    if (decision.kind === 'reject' || agent.session.header.origin === 'subagent') return decision
+    if (decision.kind === 'reject' || agent.session.header.origin === 'subagent' || !enabledFor(agent)) return decision
     if (step === 1) {
-      if (runs.active(agent.id) !== undefined) { turns.set(agent, { turn, required: false, saved: true, reminders: 0 }); return decision }
+      if (research.active(agent.id) || runs.active(agent.id) !== undefined) { turns.set(agent, { turn, required: false, saved: true, reminders: 0 }); return decision }
       const mode = get('mode')
       if (mode === 'off') { turns.delete(agent); return decision }
       const reminder = planningReminder()
@@ -569,7 +685,7 @@ export function apply(ctx: Context, config: Config): void {
   })
   ctx.on('agent/turn-stopping', ({ agent, turn, signal }) => {
     const state = turns.get(agent)
-    if (signal.aborted || state?.turn !== turn || !state.required || state.saved) return
+    if (!enabledFor(agent) || signal.aborted || state?.turn !== turn || !state.required || state.saved) return
     if (state.reminders >= get('maxPlanningReminders')) throw new Error('Required TODO plan was not saved; orchestration is incomplete')
     state.reminders += 1
     agent.steer(createUserMessage({ content: [{ type: 'text', text: 'The assigned TODO plan has not been saved. Call conductor_dispatch now with your explicit plan, or report the concrete blocker that prevents planning. ' + planningReminder() }], source: { kind: name, form: 'notice', summary: 'Required plan is missing' } }))
@@ -577,3 +693,4 @@ export function apply(ctx: Context, config: Config): void {
 }
 
 export type { OrchestrationResult, PlannedTask, ReviewReport, TaskPlan, TaskRisk, WorkerReport } from './types.js'
+export type { ResearchBridge, ResearchStageRequest, ResearchStageResult, ResearchUsage, ResearchRunLease, ResearchReservation } from './research-bridge.js'

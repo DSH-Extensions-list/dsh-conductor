@@ -35,6 +35,7 @@ export interface PlannedTask {
   readOnly: boolean
   writeScopes: string[]
   /** Explicit per-task route, selected from conductor_models; overrides role defaults. */
+  modelReason?: string
   model?: TaskModel
   /** Whole-token context tier selected by the parent orchestrator. */
   contextBudget?: number
@@ -87,6 +88,7 @@ export interface TaskState {
 
 /** The strict result expected from the planning agent. */
 export interface TaskPlan {
+  museDecision?: string
   summary: string
   risk: TaskRisk
   requiresConfirmation: boolean

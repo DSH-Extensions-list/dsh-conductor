@@ -7,6 +7,7 @@ export const TOOL_PLAN_SCHEMA = {
   description: 'The task graph itself. Put summary, risk, requiresConfirmation, and tasks directly here; do not wrap them in another plan property.',
   additionalProperties: false,
   properties: {
+    museDecision: { type: 'string' },
     summary: { type: 'string', required: true },
     risk: { type: 'string', enum: ['low', 'medium', 'high'], required: true },
     requiresConfirmation: { type: 'boolean', required: true },
@@ -25,6 +26,7 @@ export const TOOL_PLAN_SCHEMA = {
           dependsOn: { type: 'array', items: { type: 'string' }, required: true },
           readOnly: { type: 'boolean', required: true },
           writeScopes: { type: 'array', items: { type: 'string' }, required: true },
+          modelReason: { type: 'string', description: 'Why this exact model fits this task. Required for new Conductor plans.' },
           model: {
             type: 'object',
             description: 'Optional explicit route overriding worker/reviewer defaults. Call conductor_models to inspect available provider/model identifiers and supported reasoning efforts, then copy exact identifiers.',

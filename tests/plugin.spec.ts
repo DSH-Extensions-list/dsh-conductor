@@ -8,7 +8,9 @@ function plugin(overrides: Partial<Config> = {}) {
   const tools = new Map<string, ToolDefinition>()
   const effects: Array<() => unknown> = []
   const sections: Array<string | (() => string)> = []
+  const services = new Map<string, unknown>()
   const ctx = {
+    provide: (name: string, value: unknown) => { services.set(name, value); return () => services.delete(name) },
     on: (name: string, callback: Function) => { handlers.set(name, callback); return () => handlers.delete(name) },
     effect: (create: () => () => unknown) => { effects.push(create()); return () => undefined },
     agents: { get: () => undefined },

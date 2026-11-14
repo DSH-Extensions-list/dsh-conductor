@@ -90,7 +90,7 @@ describe('production-loop max-token continuation', () => {
       const harness = await mountAgentLoopTestHarness(ctx)
       ctx.llm.registerAdapter(['fixture'], new Adapter())
       const parent = await harness.create(SessionId('continuation-parent'), { provider: 'fixture', model: 'fixture' }, { cwd: directory })
-      const activation = await ctx.subagents.startActivation({ provider: 'spawn', label: 'continuation', request: { parent, prompt: [{ type: 'text', text: 'ORIGINAL_TASK_CONTEXT' }], outputSchema: { type: 'object', properties: { complete: { type: 'boolean' } }, required: ['complete'], additionalProperties: false } }, signal: new AbortController().signal, delivery: 'caller' })
+      const activation = await ctx.subagents.startActivation({ provider: 'spawn', label: 'continuation', parent, prompt: [{ type: 'text', text: 'ORIGINAL_TASK_CONTEXT' }], outputSchema: { type: 'object', properties: { complete: { type: 'boolean' } }, required: ['complete'], additionalProperties: false }, signal: new AbortController().signal, delivery: 'caller' })
       const settled = await activation.result
       expect(requests).toHaveLength(2)
       expect(requests[0]?.sessionId).toBe(requests[1]?.sessionId)
@@ -126,7 +126,7 @@ describe('production-loop max-token continuation', () => {
       const harness = await mountAgentLoopTestHarness(ctx)
       ctx.llm.registerAdapter(['fixture'], new Adapter())
       const parent = await harness.create(SessionId('truncated-parent'), { provider: 'fixture', model: 'fixture' }, { cwd: directory })
-      const activation = await ctx.subagents.startActivation({ provider: 'spawn', label: 'truncated', request: { parent, prompt: [{ type: 'text', text: 'Finish with a valid capture.' }], outputSchema: { type: 'object', properties: { complete: { type: 'boolean' } }, required: ['complete'] } }, signal: new AbortController().signal, delivery: 'caller' })
+      const activation = await ctx.subagents.startActivation({ provider: 'spawn', label: 'truncated', parent, prompt: [{ type: 'text', text: 'Finish with a valid capture.' }], outputSchema: { type: 'object', properties: { complete: { type: 'boolean' } }, required: ['complete'] }, signal: new AbortController().signal, delivery: 'caller' })
       const settled = await activation.result
       expect(count).toBe(2)
       expect(settled.stopReason).toBe('max-tokens')

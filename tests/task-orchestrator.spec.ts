@@ -5,7 +5,7 @@ import { ResourceManager, estimateInputTokens } from '../src/resource-manager.ts
 import { CONTEXT_TIERS, estimateTaskBudget, packReadyTasks, selectContextTier } from '../src/adaptive.ts'
 
 describe('DSH Conductor', () => {
-  it('declares DSH 0.2.1 compatibility for every required runtime package', () => {
+  it('declares DSH 0.2.2-rc.3 compatibility for every required runtime package', () => {
     const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
       peerDependencies: Record<string, string>
       dependencies: Record<string, string>
@@ -20,9 +20,9 @@ describe('DSH Conductor', () => {
       '@deepseek-ai/dsh-util-values',
       '@deepseek-ai/dsh-workflow',
     ]) {
-      expect(manifest.peerDependencies[name]).toBe('>=0.2.1-rc.2 <0.2.2')
+      expect(manifest.peerDependencies[name]).toBe('0.2.2-rc.3')
     }
-    expect(manifest.dependencies['@deepseek-ai/schemastery']).toBe('^3.18.4')
+    expect(manifest.dependencies['@deepseek-ai/schemastery']).toBe('3.19.0')
     expect(manifest).not.toHaveProperty('packageManager')
     expect(manifest.scripts.prepare).toBe('pnpm build')
   })
@@ -195,8 +195,10 @@ describe('DSH Conductor', () => {
     const patch = readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
     expect(patch).toContain('id: conductor-suite')
     expect(patch).toContain('name: dsh-conductor')
-    expect(patch).not.toContain('disabled: true')
-    expect(patch).not.toContain('toolName: subagent')
+    // The copied preset retains its own disabled optional manager tools. No existing row is edited.
+    expect(patch).not.toMatch(/^- (?:update|remove|delete):/m)
+    expect(patch).toContain('id: preset-conductor')
+    expect(patch).toContain('chatMode: conductor')
   })
 
 

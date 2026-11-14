@@ -1,6 +1,7 @@
 /** Profile model assignments and native parent selection. @module */
+import { assertModelAllowed } from './model-exclusions.js'
 import type { Context } from '@deepseek-ai/cordis'
-import { installModelSelection, type Agent, type ModelSelection, type ModelSelectionRef } from '@deepseek-ai/dsh-agent'
+import { installModelSelection, type Agent, type ModelSelection } from '@deepseek-ai/dsh-agent'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-api-session-controller'
 
@@ -54,6 +55,7 @@ export function resolveRoleModels(values: RoleModelValues): RoleModels {
       if (provider || effort) throw new TypeError('Choose a model before assigning its provider or reasoning effort')
       return undefined
     }
+    assertModelAllowed(model)
     if (!provider && !legacy) throw new TypeError('A model assignment needs its registered LLM provider')
     if ([provider, model, effort].some(value => value !== value.trim())) throw new TypeError('Model assignments cannot contain leading or trailing whitespace')
     return { ...(provider ? { provider } : {}), model, ...(effort ? { reasoningEffort: ReasoningEffortId(effort) } : {}) }
@@ -82,57 +84,28 @@ export function resolveChildModels(configured: RoleModels, inherited: ModelSelec
   return { worker, reviewer: configured.reviewer === undefined ? { ...worker } : { ...configured.reviewer } }
 }
 
-/** Apply saved parent defaults through the native Session selector or the headless selector.
- * The Web selector owns its durable notice and pending-selection projection.
- * A saved assignment seeds new Web Sessions before they are exposed, then applies
- * when those settings change. Later explicit chat selections remain available.
- * Children are excluded.
- * @param ctx - plugin context owning listener lifetimes.
- * @param read - current configured assignments.
+/** Seed saved parent choices before the loop captures its step selection.
+ * New configured assignments apply on the next claimed message; unchanged settings
+ * preserve a later manual chat choice. The Agent owns persistence and switch notices.
  */
-export function installParentModelPolicy(ctx: Context, read: () => RoleModels): void {
-  const states = new WeakMap<Agent, { key?: string; selection?: ModelSelectionRef; dispose?: () => unknown }>()
-  ctx.on('agent/disposed', ({ agent }) => { states.get(agent)?.dispose?.(); states.delete(agent) })
-  ctx.on('agent/created', async ({ agent, source }) => {
-    if (source !== 'startup' || agent.session.header.origin === 'subagent') return
-    const selected = read().orchestrator
-    if (selected === undefined) return
-    const controller = ctx.get('sessionController')
-    if (controller === undefined) return
-    try {
-      await controller.selectModel({ sessionId: agent.id, ...selected })
-      const state = states.get(agent) ?? {}
-      state.key = JSON.stringify(selected)
-      states.set(agent, state)
-    } catch (error) {
-      ctx.logger.warn(`conductor: could not apply saved parent model to new Session: ${String(error)}`)
-    }
-  })
-  ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
-    const agent = context.agent
-    if (agent === undefined || agent.session.header.origin === 'subagent') return next()
+export function installParentModelPolicy(ctx: Context, read: () => RoleModels, enabledFor: (agent: Agent) => boolean = () => true): void {
+  const states = new WeakMap<Agent, { key?: string; dispose?: () => void }>()
+  const select = (agent: Agent): void => {
+    if (agent.session.header.origin === 'subagent' || !enabledFor(agent)) return
     const selected = read().orchestrator
     const key = JSON.stringify(selected)
-    const state = states.get(agent) ?? {}
-    states.set(agent, state)
-    const controller = ctx.get('sessionController')
-    if (controller !== undefined) {
-      if (selected !== undefined && key !== state.key) {
-        await controller.selectModel({ sessionId: agent.id, ...selected })
-      }
+    let state = states.get(agent)
+    if (state === undefined) {
+      state = { ...(ctx.get('sessionController') === undefined ? { dispose: ctx.effect(() => installModelSelection(agent.ctx)) } : {}) }
+      states.set(agent, state)
+    }
+    if (state.key !== key) {
+      if (selected !== undefined) agent.model.select(selected)
       state.key = key
-      return next()
     }
-    if (state.selection === undefined) {
-      const selection: ModelSelectionRef = { current: selected, assembled: selected }
-      state.selection = selection
-      state.dispose = ctx.effect(() => installModelSelection(agent.ctx, selection))
-    }
-    state.selection.current = selected
-    const assembled = await next()
-    state.selection.assembled = selected
-    return selected === undefined ? assembled : {
-      ...assembled, variables: { ...assembled.variables, provider: selected.provider, model: selected.model },
-    }
-  }, { prepend: true })
+  }
+  ctx.on('agent/created', ({ agent, source }) => { if (source === 'startup') select(agent); return undefined })
+  // Inbox.claim publishes synchronously, before AgentModel.current is captured.
+  ctx.on('agent/inbox/claimed', ({ agent }) => select(agent))
+  ctx.on('agent/disposed', ({ agent }) => { states.get(agent)?.dispose?.(); states.delete(agent) })
 }

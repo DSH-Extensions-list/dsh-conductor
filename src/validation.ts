@@ -62,6 +62,7 @@ export function readPlan(value: unknown, maxChars: number, deferBudgetFit = fals
       outputReserveTokens: positiveInteger(item.outputReserveTokens ?? 32_000, 'outputReserveTokens'),
       safetyReserveTokens: positiveInteger(item.safetyReserveTokens ?? 1_024, 'safetyReserveTokens'),
     }
+    if (item.modelReason !== undefined) task.modelReason = text(item.modelReason, 'modelReason')
     if (item.model !== undefined) task.model = readTaskModel(item.model)
     if (!deferBudgetFit && task.outputReserveTokens! + task.safetyReserveTokens! >= task.contextBudget!) throw new TypeError(`${task.id}: reserves leave no input context`)
     if (task.readOnly && task.writeScopes.length !== 0) throw new TypeError(`${task.id}: read-only task cannot declare writes`)
@@ -91,7 +92,7 @@ export function readPlan(value: unknown, maxChars: number, deferBudgetFit = fals
     if (ready.length === 0) throw new TypeError('Task dependencies contain a cycle')
     for (const task of ready) visited.add(task.id)
   }
-  return { summary: text(raw.summary, 'summary'), risk: choice(raw.risk, ['low', 'medium', 'high'], 'risk'), requiresConfirmation: raw.requiresConfirmation, tasks }
+  return { ...(raw.museDecision === undefined ? {} : { museDecision: text(raw.museDecision, 'museDecision') }), summary: text(raw.summary, 'summary'), risk: choice(raw.risk, ['low', 'medium', 'high'], 'risk'), requiresConfirmation: raw.requiresConfirmation, tasks }
 }
 
 /** Decode one child report and require its assigned task identity. */

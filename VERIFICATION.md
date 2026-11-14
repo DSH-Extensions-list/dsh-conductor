@@ -1,3 +1,28 @@
+## RC3 compatibility — 2026-11-14
+
+Validation uses the published `@deepseek-ai/dsh-*` 0.2.2-rc.3 packages. The activation API now accepts parent, prompt, and agent options directly instead of a nested request.
+
+## Preset startup correction — Conductor 0.5.1
+
+The assembled alpha3 host exposed an obsolete preset row that earlier loop-only tests did not mount. `@deepseek-ai/dsh-tool-subagent-control/list-agents` is no longer exported; the root control plugin registers the tool. The new real-preset-registry regression reproduced the host's exact `never started` error before the redundant row was removed. A separate import regression checks every enabled module of the shipped preset. The registry test mounts the shipped native delegation/control rows using their actual alpha plugins and creates an idle Agent; it excludes workflow rows that require the host's program runtime. It sends no model prompt and starts no child. Full host session creation remains a staging qualification step.
+
+## DSH 0.2.2-alpha.3 migration — 3 November 2026
+
+Conductor 0.5.0 builds against exact published DSH 0.2.2-alpha.3 packages, Cordis 4.0.6-alpha.2, and Schemastery 3.18.6-alpha.2 in an isolated local dependency directory. Compatibility is declared only for this DSH alpha.
+
+The Flash regression first failed against the old request hook with zero native requests: alpha3 rejects effort mutation after step capture. The migrated test observes max reasoning at tool activation, prompt assembly, and inference, including a later manual high-effort selection. The saved-parent test first failed with fixture/fixture instead of parent/main under the old assembly selector; it now proves capture before asynchronous assembly, later configuration changes, native switch notice, and preservation of a later manual selection.
+
+Existing real-loop tests exercise per-task native/Muse routing, research stages and owner leases, continuation, permissions, background cancellation and provider admission. Session snapshots remain synchronous in this alpha; Conductor does not introduce a retained Session projection reader. The active client uses Settings remotes; the composer model projection component is not registered.
+
+Verification passed: `pnpm check`, `pnpm build`, and `pnpm test` (30 files passed; 203 tests passed, 3 skipped). Live paid providers, actual account access, installed-host/browser operation, and official Muse live cases are outside this migration run. Three opt-in cases remain skipped. Prior dated live evidence below describes earlier releases, not a new alpha3 live run.
+
+## 0.3.1 model policy and visibility
+
+- Full automated suite: 181 passed, 3 opt-in official CLI tests skipped, 24 files. TypeScript and browser bundle build pass.
+- Runtime negative controls proved both forbidden models reach the fixture provider without the stream guard and are rejected before the provider with it enabled.
+- Catalog/default/inherited-route tests cover Astra and Qwen 27B exclusions. DOM tests cover exact routes, reasoning, pending changes, uncollapsed task rows and selected versus observed semantics.
+- The model strip was rendered in headless Firefox and visually inspected. Active desktop verification is recorded separately with the installed artifact.
+
 # Verification — Conductor 0.1.2
 
 ## 0.3.0 delegation controls and provider-aware concurrency — 1 November 2026
@@ -44,3 +69,12 @@ The user's running DSH process, installed extensions and active sessions were no
 Model visibility regressions verify queued assignments, observed request route changes, native child labels, completed-history preservation after selector changes, and legacy checkpoints that lack model evidence.
 
 Context-policy regressions reproduce old 98K/114K task/shared limits and verify DeepSeek stream admission and queued admission despite them. GPT tests enforce exact published windows/output, preserve lower served-route bounds, emit canonical context-overflow recovery errors, and resume a normalized 1.05M GPT plan through native tool validation. Official sources for all nine configured GPT models are bundled.
+
+## 0.4.1 Research bridge qualification — 3 November 2026
+
+Typecheck, build and full native fixture suite pass:202passed,3pre-existing opt-in skips,29files. Additional regressions cover durable owner holds across reload, failed-flush restoration barriers, native mode navigation during discovery, and Research's exclusion from legacy unscoped generic planning. Shared admission, child cleanup, exact assigned/observed routing, Flash maximum reasoning and reported usage remain covered. Research's domain/process and assembled native-host qualification are recorded separately by the companion extension. These scripted transport checks do not establish live-model scientific quality.
+
+
+## 0.4.2 Research critic autonomy
+
+Actual native-loop regression covers writable and read-only Research children. Both receive explicit approval/policy:never; read-only critics retain their tool allowlist and are not assigned the full-access preset by this change. Type check/build pass; full tests:203 passed,3 pre-existing skips. The complete disposable Research Studio 0.2.0 qualification exercised21 native children and7 isolated synthetic jobs with automatic completion/export. No live desktop work was modified.

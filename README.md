@@ -30,7 +30,7 @@ Muse now receives a runtime execution capacity of one (including its root), with
 
 ## Defaults
 
-The package preset selects **Codex / GPT-6.1 Sol / Medium** for the coordinator and final reviewer, and **BharatCode / DeepSeek v4.1 Flash** for workers. These routes must already exist in your DSH profile. All three roles have model and reasoning selectors in **Settings → Conductor**. Choose other available routes there; unsupported selections fail visibly rather than silently substituting a model.
+The package preset selects **Codex / GPT-6.1 Sol / Medium** for the coordinator and final reviewer, and **BharatCode / DeepSeek v4.1 Flash** for workers. These routes must already exist in your DSH profile. BharatCode DeepSeek Flash always uses max reasoning. Saved parent defaults are recorded through `agent.model.select()` when a new parent starts and when a newly claimed message sees changed settings. Later manual chat selections remain effective until the saved defaults change; a change during step preparation applies to a later message. All three roles have model and reasoning selectors in **Settings → Conductor**. Choose other available routes there; unsupported selections fail visibly rather than silently substituting a model.
 
 - Background dispatch returns an accepted run ID immediately. The coordinator can answer another prompt while the run remains pending.
 - By default, up to three Conductor-managed children run across conversations and model transports, while BharatCode retains a hard single-child admission limit. The permit lasts through child disposal, not just one API response. Extra tasks queue. The lead remains outside the child queue; final reviewers retain their dependency gates and share child admission.
@@ -43,7 +43,7 @@ Context capacity includes input, output and overhead; a million-token window doe
 
 ## Install when existing work is idle
 
-Conductor targets **DSH >=0.2.1-rc.2 <0.2.2**, Node.js >=22.19. Build a tarball or use a release asset. In a CLI-managed profile:
+Conductor 0.5.1 targets **DSH 0.2.2-alpha.3**, Node.js >=22.19. Build a tarball or use a release asset. In a CLI-managed profile:
 
 ```sh
 dsh plugin --profile web add ./dsh-conductor-0.3.0.tgz
@@ -92,3 +92,15 @@ pnpm pack
 ```
 
 Tests use the real DSH loop/spawn services with a deterministic adapter, temporary files and barriers. They prove dispatch, conversation responsiveness, queue ownership, cancellation, permissions, selectors and continuation mechanics without paid/live model calls. See [verification](VERIFICATION.md) for the current run and its limits.
+
+### Exact model visibility and exclusions
+
+Task model labels remain in the native subagent list and TODO/status evidence. The composer model strip is disabled. “Assigned” is distinguished from observed request evidence. Astra and Qwen 27B are excluded from Conductor discovery and rejected in saved defaults, dispatch and direct requests while this plugin is enabled. I use DeepSeek Flash for BharatCode work; the one-child BharatCode limit remains in force.
+
+## Research Studio bridge (0.4.1)
+
+The optional `conductorResearch` v1 service admits typed research-stage packets through the same child lane as ordinary Conductor tasks. Native Research sessions use the saved lead-model policy while retaining their own research controller; generic Conductor plan-first prompts do not run in Research mode. The bridge rejects another active run for the same owner, checks exact native model availability, records assigned/observed routes, preserves DeepSeek Flash maximum reasoning, blocks nested delegation and holds its lane through child cleanup. A critic phase may receive a read-only tool set. Official Muse remains supported for ordinary Conductor graphs; arbitrary Research stage-packet execution currently requires a native DSH route.
+
+The companion Research Studio extension owns stage transitions, experiment jobs and scientific evidence. Bridge transport tests do not establish scientific performance.
+
+Held Research project/run identities are recorded in the owning native session. Restoring a project or reloading Conductor with unresolved compute keeps that same owner's generic dispatch blocked; restored scientific execution awaits a successful persistence barrier. An explicit clean terminal snapshot releases the matching hold. This protection is scoped to the native owner and does not claim a global GPU lock or exclusion of unrelated owners. Native Research is excluded from generic planning guards even when a legacy unscoped Conductor configuration is loaded. Stage calls default to a finite30-minute deadline, and actual native usage records retain completeness/call coverage rather than inventing dollar totals.

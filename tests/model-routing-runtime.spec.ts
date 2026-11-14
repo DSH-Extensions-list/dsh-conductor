@@ -31,8 +31,8 @@ event('runtime.command.accepted',{kind:'command_accepted',command_kind:'turn.sub
 console.log(JSON.stringify({schema_version:1,record_type:'event',stream:{kind:'session',id:'session-main'},payload_type:'run.terminal.completed',payload:{command_id:'command-main',run_stream:{kind:'run',id:'run-main'},kind:'run_terminal',terminal:'completed',text:JSON.stringify({taskId,status:'completed',summary:'CLI checked',evidence:['official client path'],changedFiles:[],tests:[],blockers:[],nextSteps:[]})}}));
 `, { mode: 0o700 })
     const prior = process.env.XDG_CONFIG_HOME; process.env.XDG_CONFIG_HOME = root
-    const one = { id: 'luna', owner: 'luna-author', title: 'Native check', role: 'researcher', prompt: 'Inspect native route', dependsOn: [], readOnly: true, writeScopes: [], model: { provider: 'codex', model: 'gpt-6-luna' } }
-    const plan = { summary: 'Mixed routes', risk: 'low', requiresConfirmation: false, tasks: [one, { ...one, id: 'muse', owner: 'muse-author', title: 'Muse check', prompt: 'Inspect official client route', contextBudget: 8192, outputReserveTokens: 32000, safetyReserveTokens: 1024, model: { provider: 'muse', model: 'muse-spark-1.3' } }, { ...one, id: 'review', owner: 'reviewer', role: 'reviewer', dependsOn: ['luna','muse'], model: { provider: 'codex', model: 'review' } }] }
+    const one = { id: 'luna', owner: 'luna-author', title: 'Native check', role: 'researcher', prompt: 'Inspect native route', dependsOn: [], readOnly: true, writeScopes: [], modelReason: 'Task fits this isolated worker', model: { provider: 'codex', model: 'gpt-6-luna' } }
+    const plan = { summary: 'Mixed routes', museDecision: 'Muse owns isolated CLI check; Luna native comparison', risk: 'low', requiresConfirmation: false, tasks: [one, { ...one, id: 'muse', owner: 'muse-author', title: 'Muse check', prompt: 'Inspect official client route', contextBudget: 8192, outputReserveTokens: 32000, safetyReserveTokens: 1024, model: { provider: 'muse', model: 'muse-spark-1.3' } }, { ...one, id: 'review', owner: 'reviewer', role: 'reviewer', dependsOn: ['luna','muse'], model: { provider: 'codex', model: 'review' } }] }
     let parentCalls = 0; let writesBeforeResume = 0; const native: string[] = []; let catalogVisible = false
     class Adapter extends LlmAdapter {
       override async listModels() { return ['lead','gpt-6-luna','review'].map(id => ({ provider: 'codex', id, name: id })) }
@@ -61,7 +61,7 @@ console.log(JSON.stringify({schema_version:1,record_type:'event',stream:{kind:'s
     try {
       await mountAgentLoopTestDependencies(ctx,{tools:{mode:'native'},workingDirectory:true})
       await ctx.plugin(Subagents);await ctx.plugin(Spawn,{providerName:'spawn'});await ctx.plugin(Todo,{allowParallelInProgress:true})
-      await ctx.plugin(Conductor,{backgroundMode:false, museExecutable:executable, maxConcurrentAgents:1, subagentLlmProvider:'codex',subagentModel:'gpt-6-luna',reviewerProvider:'codex',reviewerModel:'review'} as Conductor.ConfigValues)
+      await ctx.plugin(Conductor,{requireExplicitModels:true, backgroundMode:false, museExecutable:executable, maxConcurrentAgents:1, subagentLlmProvider:'codex',subagentModel:'gpt-6-luna',reviewerProvider:'codex',reviewerModel:'review'} as Conductor.ConfigValues)
       const harness=await mountAgentLoopTestHarness(ctx);ctx.llm.registerAdapter(['codex'],new Adapter())
       const parent=await harness.create(SessionId('mixed-routing-parent'),{provider:'codex',model:'lead'},{cwd:root})
       parent.followup(createUserMessage({content:[{type:'text',text:'Check the model routes.'}],source:{kind:'user'}}));await parent.whenIdle()

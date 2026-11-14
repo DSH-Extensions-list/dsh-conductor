@@ -1,0 +1,4 @@
+# Conductor chat mode
+User-approved: new chats default to Conductor; Standard and every other preset opt out. Preserve existing run controls and one shared worker admission/queue. Never change Codex. Add an additive native preset copied from the live Standard composition. Scope prompts, parent defaults, delegation guards and operator model exclusions to Conductor and owned children. Existing started Standard chats stay Standard, with saved-run controls and exact resume available. Legacy headless deployments without configured chatMode retain compatibility.
+
+New Conductor plans must first discover models, assign explicit routes with per-task modelReason, and explain Muse selection/omission through museDecision when the catalog reports Muse available. Do not force a Muse worker or substitute saved routes on resume. Probe availability is not entitlement. Preserve Flash max for Conductor workers only. Persist choices in checkpoints.

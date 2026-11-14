@@ -7,6 +7,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
+import { modelAllowed } from '../model-exclusions.js'
 import { ContextSettingsPage } from './ContextSettingsPage.js'
 import type { ContextSettingsInjected, TaskOrchestratorSettings } from './ContextSettingsPage.js'
 import { en, zh, type ContextSettingsLocaleKey } from './locales.js'
@@ -37,7 +38,7 @@ export function apply(ctx: Context): void {
   const loadModels: ContextSettingsInjected['loadModels'] = async () => {
     const response = await ctx.remote.session.modelCatalog()
     if (!response.ok) throw new Error(response.error.message)
-    return response.value
+    return { ...response.value, groups: response.value.groups.map(group => ({ ...group, models: group.models.filter(model => modelAllowed(model.id)) })) }
   }
   const injected = (): ContextSettingsInjected => ({ form, notify: notices.publish, loadModels })
   ctx.effect(() => ctx.slots.inject('settings.section', () => ctx.slots.register({

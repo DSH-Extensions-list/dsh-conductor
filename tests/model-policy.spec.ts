@@ -29,55 +29,6 @@ describe('saved role model assignments', () => {
       { subagentLlmProvider: 'local', subagentModel: ' main ' }]) expect(() => resolveRoleModels(value)).toThrow(TypeError)
   })
 
-  it('uses the native selector once per saved change and excludes children without installing a competing selector', async () => {
-    const handlers = new Map<string, Function>(), selectModel = vi.fn(async () => ({})), effect = vi.fn()
-    const ctx = { on: (name: string, handler: Function) => { handlers.set(name, handler) }, get: () => ({ selectModel }), effect }
-    let configured = resolveRoleModels({ orchestratorProvider: 'local', orchestratorModel: 'main', orchestratorReasoningEffort: 'high' })
-    installParentModelPolicy(ctx as never, () => configured)
-    const agent = { id: SessionId('native-parent'), session: Session.create(SessionId('native-parent')) }
-    const next = vi.fn(async () => ({ variables: { provider: 'native', model: 'selection' } }))
-    const assemble = () => handlers.get('system-prompt/assemble')!({}, { agent }, next)
-    await assemble(); await assemble()
-    expect(selectModel).toHaveBeenCalledTimes(1)
-    expect(selectModel).toHaveBeenLastCalledWith({ sessionId: agent.id, provider: 'local', model: 'main', reasoningEffort: 'high' })
-    configured = resolveRoleModels({ orchestratorProvider: 'local', orchestratorModel: 'main', orchestratorReasoningEffort: 'low' })
-    await assemble(); expect(selectModel).toHaveBeenCalledTimes(2)
-    await handlers.get('system-prompt/assemble')!({}, { agent: { session: { header: { origin: 'subagent' } } } }, next)
-    expect(selectModel).toHaveBeenCalledTimes(2); expect(effect).not.toHaveBeenCalled()
-    configured = {}; await assemble(); expect(selectModel).toHaveBeenCalledTimes(2)
-    expect(next).toHaveBeenCalledTimes(5)
-  })
-
-  it('shows the saved model and reasoning in a new Web Session without overriding a later manual choice', async () => {
-    let activeSelection: Record<string, unknown> | undefined
-    const handlers = new Map<string, Function>(), selectModel = vi.fn(async (selection: Record<string, unknown>) => {
-      activeSelection = selection
-      return { selection }
-    })
-    const ctx = { on: (name: string, handler: Function) => { handlers.set(name, handler) }, get: () => ({ selectModel }), effect: vi.fn() }
-    const configured = resolveRoleModels({ orchestratorProvider: 'local', orchestratorModel: 'main', orchestratorReasoningEffort: 'high' })
-    installParentModelPolicy(ctx as never, () => configured)
-    const agent = { id: SessionId('new-web-session'), session: Session.create(SessionId('new-web-session')) }
-
-    await handlers.get('agent/created')!({ agent, source: 'startup' })
-    expect(selectModel).toHaveBeenCalledTimes(1)
-    expect(selectModel).toHaveBeenLastCalledWith({ sessionId: agent.id, provider: 'local', model: 'main', reasoningEffort: 'high' })
-
-    await selectModel({ sessionId: agent.id, provider: 'manual', model: 'picked' })
-
-    await handlers.get('system-prompt/assemble')!({}, { agent }, vi.fn(async () => ({ variables: {} })))
-    expect(selectModel).toHaveBeenCalledTimes(2)
-    expect(activeSelection).toEqual({ sessionId: agent.id, provider: 'manual', model: 'picked' })
-  })
-
-  it('stops before assembly when the native selector rejects an unavailable saved model', async () => {
-    const handlers = new Map<string, Function>(), next = vi.fn()
-    const ctx = { on: (name: string, handler: Function) => { handlers.set(name, handler) }, get: () => ({ selectModel: async () => { throw new Error('model unavailable') } }) }
-    installParentModelPolicy(ctx as never, () => ({ orchestrator: inherited }))
-    await expect(handlers.get('system-prompt/assemble')!({}, { agent: { id: 'missing', session: { header: {} } } }, next)).rejects.toThrow('model unavailable')
-    expect(next).not.toHaveBeenCalled()
-  })
-
   it('captures a parent choice before asynchronous prompt assembly and applies a changed choice to the next request', async () => {
     const ctx = new Context(), requests: GenerateOptions[] = []
     let selected: RoleModels = { orchestrator: inherited }
@@ -121,6 +72,19 @@ describe('saved role model assignments', () => {
         ]
       `)
       expect(parent.session.requestHeader()?.config).toMatchObject({ provider: 'changed', model: 'next' })
+      parent.model.select({ provider: 'fixture', model: 'manual' })
+      parent.followup(prompt()); await parent.whenIdle()
+      expect(requests[2]).toMatchObject({ provider: 'fixture', model: 'manual' })
     } finally { release(); await ctx.fiber.dispose() }
   })
+})
+
+it('does not apply Conductor parent defaults to a Standard agent', async () => {
+  const handlers = new Map<string, Function>(), select = vi.fn()
+  const ctx = { on: (name: string, handler: Function) => handlers.set(name, handler) }
+  installParentModelPolicy(ctx as never, () => ({ orchestrator: { provider: 'codex', model: 'gpt-6.1-sol' } }), () => false)
+  const agent = { id: 'standard', session: { header: {} }, model: { select } }
+  await handlers.get('agent/created')!({ agent, source: 'startup' })
+  handlers.get('agent/inbox/claimed')!({ agent })
+  expect(select).not.toHaveBeenCalled()
 })

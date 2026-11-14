@@ -2,6 +2,7 @@
 import type { LlmRuntime } from '@deepseek-ai/dsh-llm'
 import type { TaskModel } from './types.js'
 import { MUSE_MODELS } from './muse-cli.js'
+import { assertModelAllowed, modelAllowed } from './model-exclusions.js'
 import { assignmentAdvice } from './model-assignment.js'
 
 export const OFFICIAL_MUSE_MODELS = MUSE_MODELS
@@ -28,7 +29,7 @@ export async function discoverModels(llm: LlmRuntime, muse: MuseAvailability, pr
     try {
       const models = await llm.listModels(route.id)
       for (const advertised of models) {
-        if (model !== undefined && model !== advertised.id) continue
+        if (!modelAllowed(advertised.id) || model !== undefined && model !== advertised.id) continue
         try {
           const info = await llm.resolveModelInfo(route.id, advertised.id)
           result.models.push({ provider: route.id, model: info.id, name: info.name, transport: 'native',
@@ -54,6 +55,7 @@ export async function discoverModels(llm: LlmRuntime, muse: MuseAvailability, pr
 /** Validate explicit task choices before saving a graph or starting any child. */
 export async function resolveTaskRoute(llm: LlmRuntime, selection: TaskModel, muse: MuseAvailability, signal: AbortSignal): Promise<{ transport: 'native'; info: Awaited<ReturnType<LlmRuntime['resolveModelInfo']>> } | { transport: 'muse-cli' }> {
   signal.throwIfAborted()
+  assertModelAllowed(selection.model)
   if (selection.provider === 'muse') {
     if (!muse.available) throw new Error(muse.reason ?? 'Official Muse CLI is unavailable or not signed in')
     if (!(OFFICIAL_MUSE_MODELS as readonly string[]).includes(selection.model)) throw new Error('Choose an available official Muse model from conductor_models')
